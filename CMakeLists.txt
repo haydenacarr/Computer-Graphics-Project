@@ -41,6 +41,8 @@ target_link_libraries(CG
     PRIVATE 
     SDL2 
     GLEW 
+    GLM
+    assimp
     OpenGL::GL
 )
 
