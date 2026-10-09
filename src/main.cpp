@@ -10,7 +10,8 @@
 #include <iostream>
 
 #define BUFFER_OFFSET(i) ((void *)(i))
-#define MESH_NAME "../assets/monkeyhead_smooth.dae"
+// #define MESH_NAME "../assets/monkeyhead_smooth.dae"
+#define MESH_NAME "../assets/model.dae"
 
 struct ModelData {
   size_t mPointCount = 0;
