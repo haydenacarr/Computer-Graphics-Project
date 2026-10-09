@@ -1,3 +1,4 @@
 # CG
-OpenGL C++ Project
+- OpenGL 
+- C++ 
 
