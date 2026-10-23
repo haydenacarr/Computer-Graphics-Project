@@ -12,6 +12,7 @@
 #define BUFFER_OFFSET(i) ((void *)(i))
 // #define MESH_NAME "../assets/monkeyhead_smooth.dae"
 #define MESH_NAME "../assets/model.dae"
+// #define MESH_NAME "../assets/puppet_rigged_with_mixamo/scene.gltf"
 
 struct ModelData {
   size_t mPointCount = 0;
@@ -25,6 +26,10 @@ ModelData mesh_data;
 GLuint vao = 0;
 GLuint loc1, loc2;
 GLfloat rotate_y = 0.0f;
+GLfloat move_x = 0.0f;
+GLfloat move_y = 0.0f;
+GLfloat move_z = 0.0f;
+GLfloat scale = 1.0f;
 int width = 800, height = 600;
 
 ModelData load_mesh(const char *file_name) {
@@ -225,8 +230,13 @@ void linkCurrentBuffertoShader(GLuint shaderProgramID) {
 }
 }; // namespace Engine::Renderer
 
-void display(float delta) {
-  rotate_y = fmodf(rotate_y + 20.0f * delta, 360.0f);
+void display(float delta, float x, float y, float z, float y_rot,
+             float scale_fac) {
+  rotate_y += fmodf(y_rot * delta, 360.0f);
+  move_x += x * delta;
+  move_y += y * delta;
+  move_z += z * delta;
+  scale += scale_fac * delta;
   glEnable(GL_DEPTH_TEST);
   glClearColor(0.5f, 0.5f, 0.5f, 1.0f);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -237,13 +247,16 @@ void display(float delta) {
   int model_loc = glGetUniformLocation(shaderProgramID, "model");
   int view_loc = glGetUniformLocation(shaderProgramID, "view");
   int proj_loc = glGetUniformLocation(shaderProgramID, "proj");
-
-  glm::mat4 view =
-      glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, 0.0f, -10.0f));
+  glm::mat4 view = glm::lookAt(glm::vec3(0.0f, 10.0f, 0.0f),  // camera position
+                               glm::vec3(0.0f, 0.0f, 0.0f),   // target
+                               glm::vec3(0.0f, 0.0f, -1.0f)); // up direction
   glm::mat4 proj = glm::perspective(glm::radians(45.0f), (float)width / height,
                                     0.1f, 100.0f);
-  glm::mat4 model = glm::rotate(glm::mat4(1.0f), glm::radians(rotate_y),
-                                glm::vec3(0.0f, 1.0f, 0.0f));
+  glm::mat4 model = glm::mat4(1.0f);
+  model = glm::scale(model, glm::vec3(scale, scale, scale));
+  model = glm::translate(model, glm::vec3(move_x, move_y, move_z));
+  model =
+      glm::rotate(model, glm::radians(rotate_y), glm::vec3(0.0f, 1.0f, 0.0f));
 
   glUniformMatrix4fv(proj_loc, 1, GL_FALSE, glm::value_ptr(proj));
   glUniformMatrix4fv(view_loc, 1, GL_FALSE, glm::value_ptr(view));
@@ -326,17 +339,55 @@ int main(int argc, char *argv[]) {
 
   float lastTime = (float)SDL_GetTicks() / 1000.0f;
   while (!quit) {
+    float x = 0.0f;
+    float y = 0.0f;
+    float z = 0.0f;
+    float y_rot = 0.0f;
+    float scale_fac = 0.0f;
     while (SDL_PollEvent(&e) != 0) {
       if (e.type == SDL_QUIT ||
           (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE)) {
         quit = true;
+      }
+      if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_a)) {
+        x = -100.0f;
+      }
+      if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_d)) {
+        x = 100.0f;
+      }
+      if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_w)) {
+        z = -100.0f;
+      }
+      if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_s)) {
+        z = 100.0f;
+      }
+      if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_q)) {
+        y = 100.0f;
+      }
+      if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_e)) {
+        y = -100.0f;
+      }
+      if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_RIGHT)) {
+        y_rot = 10000.0f;
+      }
+      if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_LEFT)) {
+        y_rot = -10000.0f;
+      }
+      if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_EQUALS)) {
+        scale_fac = 0.1f;
+      }
+      if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_MINUS)) {
+        scale_fac = -0.1f;
+      }
+      if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_r)) {
+        scale = 1.0f;
       }
     }
     float now = (float)SDL_GetTicks() / 1000.0f;
     float delta = now - lastTime;
     lastTime = now;
 
-    display(delta);
+    display(delta, x, y, z, y_rot, scale_fac);
 
     // Swap Window buffers
     SDL_GL_SwapWindow(window);
