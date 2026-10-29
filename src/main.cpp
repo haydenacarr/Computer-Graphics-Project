@@ -1,71 +1,334 @@
 #define GL_SILENCE_DEPRECATION
+#define WIDTH 800
+#define HEIGHT 600
 
 #include <GL/glew.h>
 #include <SDL2/SDL.h>
-#include <assimp/cimport.h>
+#include <assimp/Importer.hpp>
 #include <assimp/postprocess.h>
 #include <assimp/scene.h>
 #include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
 #include <glm/gtc/type_ptr.hpp>
+#define STB_IMAGE_IMPLEMENTATION
+#include "stb_image.h"
+#include <cmath>
+#include <cstddef>
+#include <cstring>
 #include <iostream>
+#include <print>
+#include <string>
+#include <vector>
 
 #define BUFFER_OFFSET(i) ((void *)(i))
-// #define MESH_NAME "../assets/monkeyhead_smooth.dae"
-#define MESH_NAME "../assets/model.dae"
-// #define MESH_NAME "../assets/puppet_rigged_with_mixamo/scene.gltf"
 
-struct ModelData {
-  size_t mPointCount = 0;
-  std::vector<glm::vec3> mVertices;
-  std::vector<glm::vec3> mNormals;
-  std::vector<glm::vec2> mTextureCoords;
+// MESH NAMES FOR RENDERING
+// #define MESH_NAME "../assets/monkeyhead_smooth.dae"
+#define MESH_NAME "../assets/main_model/model.dae"
+// #define MESH_NAME "../assets/puppet_rigged_with_mixamo/scene.gltf"
+//  #define MESH_NAME "../assets/backpack/backpack.obj"
+#define HOUSE_NAME "../assets/a_house_3d_model_free/scene.gltf"
+#define TERRAIN_NAME "../assets/terrain/terrain.obj"
+#define MAX_BONE_INFLUENCE 4
+
+struct Vertex {
+  glm::vec3 Position;
+  glm::vec3 Normal;
+  glm::vec2 TexCoords;
 };
 
+struct Texture {
+  unsigned int id;
+  std::string type;
+  std::string path;
+};
+
+class Mesh {
+public:
+  // mesh Data
+  std::vector<Vertex> vertices;
+  std::vector<unsigned int> indices;
+  std::vector<Texture> textures;
+  unsigned int VAO;
+
+  // constructor
+  Mesh(std::vector<Vertex> vertices, std::vector<unsigned int> indices,
+       std::vector<Texture> textures) {
+    this->vertices = vertices;
+    this->indices = indices;
+    this->textures = textures;
+
+    setupMesh();
+  }
+
+  void Draw(GLuint shaderID) {
+    unsigned int diffuseNr = 1;
+    unsigned int specularNr = 1;
+    unsigned int normalNr = 1;
+    unsigned int heightNr = 1;
+    for (unsigned int i = 0; i < textures.size(); i++) {
+      glActiveTexture(GL_TEXTURE0 +
+                      i); // active proper texture unit before binding
+      // retrieve texture number (the N in diffuse_textureN)
+      std::string number;
+      std::string name = textures[i].type;
+      if (name == "texture_diffuse")
+        number = std::to_string(diffuseNr++);
+      else if (name == "texture_specular")
+        number = std::to_string(specularNr++);
+      else if (name == "texture_normal")
+        number = std::to_string(normalNr++);
+      else if (name == "texture_height")
+        number = std::to_string(heightNr++);
+
+      // set the sampler to the correct texture unit
+      glUniform1i(glGetUniformLocation(shaderID, (name + number).c_str()), i);
+      glBindTexture(GL_TEXTURE_2D, textures[i].id);
+    }
+
+    glBindVertexArray(VAO);
+    glDrawElements(GL_TRIANGLES, static_cast<unsigned int>(indices.size()),
+                   GL_UNSIGNED_INT, 0);
+    glBindVertexArray(0);
+
+    // set everything back to defaults once configured.
+    glActiveTexture(GL_TEXTURE0);
+  }
+
+private:
+  // render data
+  unsigned int VBO, EBO;
+
+  // initialise all the buffer objects/arrays
+  void setupMesh() {
+    // create buffers/arrays
+    glGenVertexArrays(1, &VAO);
+    glGenBuffers(1, &VBO);
+    glGenBuffers(1, &EBO);
+
+    glBindVertexArray(VAO);
+    // load data into vertex buffers
+    glBindBuffer(GL_ARRAY_BUFFER, VBO);
+
+    glBufferData(GL_ARRAY_BUFFER, vertices.size() * sizeof(Vertex),
+                 &vertices[0], GL_STATIC_DRAW);
+
+    glBindBuffer(GL_ELEMENT_ARRAY_BUFFER, EBO);
+    glBufferData(GL_ELEMENT_ARRAY_BUFFER, indices.size() * sizeof(unsigned int),
+                 &indices[0], GL_STATIC_DRAW);
+
+    // vertex Positions
+    glEnableVertexAttribArray(0);
+    glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex), (void *)0);
+    // vertex normals
+    glEnableVertexAttribArray(1);
+    glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, sizeof(Vertex),
+                          (void *)offsetof(Vertex, Normal));
+    // vertex texture coords
+    glEnableVertexAttribArray(2);
+    glVertexAttribPointer(2, 2, GL_FLOAT, GL_FALSE, sizeof(Vertex),
+                          (void *)offsetof(Vertex, TexCoords));
+    glBindVertexArray(0);
+  }
+};
+
+unsigned int TextureFromFile(const char *path, const std::string &directory);
+
+class Model {
+public:
+  // model data
+  std::vector<Texture> textures_loaded;
+  std::vector<Mesh> meshes;
+  std::string directory;
+  bool gammaCorrection;
+  std::vector<float> xyz;
+  // constructor
+  Model(std::string const &path, float x, float y, float z, bool gamma = false)
+      : gammaCorrection(gamma) {
+    loadModel(path);
+    this->xyz = {x, y, z};
+  }
+
+  // draws the model including all of its meshes
+  void Draw(GLuint shaderID) {
+    for (unsigned int i = 0; i < meshes.size(); i++)
+      meshes[i].Draw(shaderID);
+  }
+
+private:
+  void loadModel(std::string const &path) {
+    // read file via ASSIMP
+    Assimp::Importer importer;
+    const aiScene *scene = importer.ReadFile(
+        path, aiProcess_Triangulate | aiProcess_GenSmoothNormals |
+                  aiProcess_FlipUVs | aiProcess_PreTransformVertices);
+    if (!scene || scene->mFlags & AI_SCENE_FLAGS_INCOMPLETE ||
+        !scene->mRootNode) {
+      std::cout << "ERROR::ASSIMP:: " << importer.GetErrorString() << std::endl;
+      return;
+    }
+    directory = path.substr(0, path.find_last_of('/'));
+
+    processNode(scene->mRootNode, scene);
+  }
+
+  void processNode(aiNode *node, const aiScene *scene) {
+    for (unsigned int i = 0; i < node->mNumMeshes; i++) {
+      aiMesh *mesh = scene->mMeshes[node->mMeshes[i]];
+      meshes.push_back(processMesh(mesh, scene));
+    }
+
+    for (unsigned int i = 0; i < node->mNumChildren; i++) {
+      processNode(node->mChildren[i], scene);
+    }
+  }
+
+  Mesh processMesh(aiMesh *mesh, const aiScene *scene) {
+    std::vector<Vertex> vertices;
+    std::vector<unsigned int> indices;
+    std::vector<Texture> textures;
+
+    // walk through each of the mesh's vertices
+    for (unsigned int i = 0; i < mesh->mNumVertices; i++) {
+      Vertex vertex;
+      glm::vec3 vector; // we declare a placeholder vector since assimp uses its
+                        // own vector class that doesn't directly convert to
+                        // glm's vec3 class so we transfer the data to this
+                        // placeholder glm::vec3 first.
+      // positions
+      vector.x = mesh->mVertices[i].x;
+      vector.y = mesh->mVertices[i].y;
+      vector.z = mesh->mVertices[i].z;
+      vertex.Position = vector;
+      // normals
+      if (mesh->HasNormals()) {
+        vector.x = mesh->mNormals[i].x;
+        vector.y = mesh->mNormals[i].y;
+        vector.z = mesh->mNormals[i].z;
+        vertex.Normal = vector;
+      }
+      // texture coordinates
+      if (mesh->mTextureCoords[0]) {
+        glm::vec2 vec;
+        vec.x = mesh->mTextureCoords[0][i].x;
+        vec.y = mesh->mTextureCoords[0][i].y;
+        vertex.TexCoords = vec;
+      } else
+        vertex.TexCoords = glm::vec2(0.0f, 0.0f);
+
+      vertices.push_back(vertex);
+    }
+
+    for (unsigned int i = 0; i < mesh->mNumFaces; i++) {
+      aiFace face = mesh->mFaces[i];
+      for (unsigned int j = 0; j < face.mNumIndices; j++)
+        indices.push_back(face.mIndices[j]);
+    }
+    // process materials
+    aiMaterial *material = scene->mMaterials[mesh->mMaterialIndex];
+
+    std::vector<Texture> diffuseMaps = loadMaterialTextures(
+        material, aiTextureType_DIFFUSE, "texture_diffuse");
+    textures.insert(textures.end(), diffuseMaps.begin(), diffuseMaps.end());
+    std::vector<Texture> specularMaps = loadMaterialTextures(
+        material, aiTextureType_SPECULAR, "texture_specular");
+    textures.insert(textures.end(), specularMaps.begin(), specularMaps.end());
+    std::vector<Texture> normalMaps =
+        loadMaterialTextures(material, aiTextureType_HEIGHT, "texture_normal");
+    textures.insert(textures.end(), normalMaps.begin(), normalMaps.end());
+    std::vector<Texture> heightMaps =
+        loadMaterialTextures(material, aiTextureType_AMBIENT, "texture_height");
+    textures.insert(textures.end(), heightMaps.begin(), heightMaps.end());
+
+    return Mesh(vertices, indices, textures);
+  }
+
+  std::vector<Texture> loadMaterialTextures(aiMaterial *mat, aiTextureType type,
+                                            std::string typeName) {
+    std::vector<Texture> textures;
+    for (unsigned int i = 0; i < mat->GetTextureCount(type); i++) {
+      aiString str;
+      mat->GetTexture(type, i, &str);
+      // check if texture was loaded before and if so, continue to next
+      // iteration: skip loading a new texture
+      bool skip = false;
+      for (unsigned int j = 0; j < textures_loaded.size(); j++) {
+        if (std::strcmp(textures_loaded[j].path.data(), str.C_Str()) == 0) {
+          textures.push_back(textures_loaded[j]);
+          skip = true; // a texture with the same filepath has already been
+                       // loaded, continue to next one. (optimization)
+          break;
+        }
+      }
+      if (!skip) { // if texture hasn't been loaded already, load it
+        Texture texture;
+        texture.id = TextureFromFile(str.C_Str(), this->directory);
+        texture.type = typeName;
+        texture.path = str.C_Str();
+        textures.push_back(texture);
+        textures_loaded.push_back(
+            texture); // store it as texture loaded for entire model, to ensure
+                      // we won't unnecessary load duplicate textures.
+      }
+    }
+    return textures;
+  }
+};
+
+unsigned int TextureFromFile(const char *path, const std::string &directory) {
+  std::string filename = std::string(path);
+  filename = directory + '/' + filename;
+  unsigned int textureID;
+  glGenTextures(1, &textureID);
+
+  int width, height, nrComponents;
+  unsigned char *data =
+      stbi_load(filename.c_str(), &width, &height, &nrComponents, 0);
+  if (data) {
+    GLenum format;
+    if (nrComponents == 1)
+      format = GL_RED;
+    else if (nrComponents == 3)
+      format = GL_RGB;
+    else if (nrComponents == 4)
+      format = GL_RGBA;
+    else
+      format = GL_RGB;
+
+    glBindTexture(GL_TEXTURE_2D, textureID);
+    glTexImage2D(GL_TEXTURE_2D, 0, format, width, height, 0, format,
+                 GL_UNSIGNED_BYTE, data);
+    glGenerateMipmap(GL_TEXTURE_2D);
+
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER,
+                    GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_LINEAR);
+
+    stbi_image_free(data);
+  } else {
+
+    std::cout << "Texture failed to load at path: " << path << std::endl;
+    std::cout << "  tried: " << filename << std::endl;
+    std::cout << "  reason: " << stbi_failure_reason() << std::endl;
+    stbi_image_free(data);
+  }
+
+  return textureID;
+}
+
 GLuint shaderProgramID;
-ModelData mesh_data;
-GLuint vao = 0;
-GLuint loc1, loc2;
+Model *object = nullptr;
+Model *house = nullptr;
+Model *terrain = nullptr;
+std::vector<Model *> scene = {};
 GLfloat rotate_y = 0.0f;
 GLfloat move_x = 0.0f;
 GLfloat move_y = 0.0f;
 GLfloat move_z = 0.0f;
 GLfloat scale = 1.0f;
-int width = 800, height = 600;
-
-ModelData load_mesh(const char *file_name) {
-  ModelData modelData;
-  const aiScene *scene = aiImportFile(
-      file_name, aiProcess_Triangulate | aiProcess_PreTransformVertices);
-
-  if (!scene) {
-    fprintf(stderr, "ERROR: reading mesh %s\n", file_name);
-    return modelData;
-  }
-
-  printf("Loaded: %i meshes\n", scene->mNumMeshes);
-
-  for (unsigned int m_i = 0; m_i < scene->mNumMeshes; m_i++) {
-    const aiMesh *mesh = scene->mMeshes[m_i];
-    modelData.mPointCount += mesh->mNumVertices;
-    for (unsigned int v_i = 0; v_i < mesh->mNumVertices; v_i++) {
-      if (mesh->HasPositions()) {
-        const aiVector3D *vp = &(mesh->mVertices[v_i]);
-        modelData.mVertices.push_back(glm::vec3(vp->x, vp->y, vp->z));
-      }
-      if (mesh->HasNormals()) {
-        const aiVector3D *vn = &(mesh->mNormals[v_i]);
-        modelData.mNormals.push_back(glm::vec3(vn->x, vn->y, vn->z));
-      }
-      if (mesh->HasTextureCoords(0)) {
-        const aiVector3D *vt = &(mesh->mTextureCoords[0][v_i]);
-        modelData.mTextureCoords.push_back(glm::vec2(vt->x, vt->y));
-      }
-    }
-  }
-
-  aiReleaseImport(scene);
-  return modelData;
-}
+GLfloat child_spin = 0.0f;
 
 namespace Engine::Renderer::Core {
 char *readShaderSource(const char *shaderFile) {
@@ -120,37 +383,6 @@ GLuint CompileShaders() {
 
   glUseProgram(program);
   return program;
-}
-
-void generateObjectBufferMesh() {
-  mesh_data = load_mesh(MESH_NAME);
-
-  GLuint vp_vbo, vn_vbo;
-  glGenVertexArrays(1, &vao);
-  glBindVertexArray(vao);
-
-  glGenBuffers(1, &vp_vbo);
-  glBindBuffer(GL_ARRAY_BUFFER, vp_vbo);
-  glBufferData(GL_ARRAY_BUFFER, mesh_data.mVertices.size() * sizeof(glm::vec3),
-               mesh_data.mVertices.data(), GL_STATIC_DRAW);
-
-  glGenBuffers(1, &vn_vbo);
-  glBindBuffer(GL_ARRAY_BUFFER, vn_vbo);
-  glBufferData(GL_ARRAY_BUFFER, mesh_data.mNormals.size() * sizeof(glm::vec3),
-               mesh_data.mNormals.data(), GL_STATIC_DRAW);
-
-  loc1 = glGetAttribLocation(shaderProgramID, "vertex_position");
-  loc2 = glGetAttribLocation(shaderProgramID, "vertex_normal");
-
-  glEnableVertexAttribArray(loc1);
-  glBindBuffer(GL_ARRAY_BUFFER, vp_vbo);
-  glVertexAttribPointer(loc1, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
-
-  glEnableVertexAttribArray(loc2);
-  glBindBuffer(GL_ARRAY_BUFFER, vn_vbo);
-  glVertexAttribPointer(loc2, 3, GL_FLOAT, GL_FALSE, 0, nullptr);
-
-  glBindVertexArray(0);
 }
 }; // namespace Engine::Renderer::Core
 
@@ -230,6 +462,14 @@ void linkCurrentBuffertoShader(GLuint shaderProgramID) {
 }
 }; // namespace Engine::Renderer
 
+float horizontalAngle = 3.14f;
+float verticalAngle = 0.0f;
+float mouseSpeed = 0.002f;
+
+glm::vec3 cameraPos(0.0f, 0.0f, 10.0f);
+glm::vec3 cameraDirection(0.0f, 0.0f, -1.0f);
+glm::vec3 cameraUp(0.0f, 1.0f, 0.0f);
+
 void display(float delta, float x, float y, float z, float y_rot,
              float scale_fac) {
   rotate_y += fmodf(y_rot * delta, 360.0f);
@@ -238,36 +478,80 @@ void display(float delta, float x, float y, float z, float y_rot,
   move_z += z * delta;
   scale += scale_fac * delta;
   glEnable(GL_DEPTH_TEST);
-  glClearColor(0.5f, 0.5f, 0.5f, 1.0f);
+  glClearColor(0.0f, 0.0f, 0.25f, 1.0f);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
   glUseProgram(shaderProgramID);
-  glBindVertexArray(vao);
 
   int model_loc = glGetUniformLocation(shaderProgramID, "model");
   int view_loc = glGetUniformLocation(shaderProgramID, "view");
   int proj_loc = glGetUniformLocation(shaderProgramID, "proj");
-  glm::mat4 view = glm::lookAt(glm::vec3(0.0f, 10.0f, 0.0f),  // camera position
-                               glm::vec3(0.0f, 0.0f, 0.0f),   // target
-                               glm::vec3(0.0f, 0.0f, -1.0f)); // up direction
-  glm::mat4 proj = glm::perspective(glm::radians(45.0f), (float)width / height,
+  glm::mat4 view =
+      glm::lookAt(cameraPos, cameraPos + cameraDirection, cameraUp);
+  glm::mat4 proj = glm::perspective(glm::radians(45.0f), (float)WIDTH / HEIGHT,
                                     0.1f, 100.0f);
-  glm::mat4 model = glm::mat4(1.0f);
-  model = glm::scale(model, glm::vec3(scale, scale, scale));
-  model = glm::translate(model, glm::vec3(move_x, move_y, move_z));
-  model =
-      glm::rotate(model, glm::radians(rotate_y), glm::vec3(0.0f, 1.0f, 0.0f));
+  child_spin += 45.0f * delta;
+
+  // root of the hierarchy
+  glm::mat4 local1 = glm::mat4(1.0f);
+  local1 = glm::scale(local1, glm::vec3(scale, scale, scale));
+  local1 = glm::translate(local1, glm::vec3(object->xyz[0] + move_x,
+                                            object->xyz[1] + move_y,
+                                            object->xyz[2] + move_z));
+  local1 =
+      glm::rotate(local1, glm::radians(rotate_y), glm::vec3(0.0f, 1.0f, 0.0f));
+
+  glm::mat4 global1 = local1;
 
   glUniformMatrix4fv(proj_loc, 1, GL_FALSE, glm::value_ptr(proj));
   glUniformMatrix4fv(view_loc, 1, GL_FALSE, glm::value_ptr(view));
-  glUniformMatrix4fv(model_loc, 1, GL_FALSE, glm::value_ptr(model));
+  glUniformMatrix4fv(model_loc, 1, GL_FALSE, glm::value_ptr(global1));
+  object->Draw(shaderProgramID);
 
-  glDrawArrays(GL_TRIANGLES, 0, mesh_data.mPointCount);
+  // child of the parent
+  glm::mat4 local2 = glm::mat4(1.0f);
+  local2 = glm::translate(
+      local2, glm::vec3(house->xyz[0], house->xyz[1], house->xyz[2]));
+  local2 = glm::rotate(local2, glm::radians(child_spin),
+                       glm::vec3(0.0f, 1.0f, 0.0f));
+
+  glm::mat4 global2 = global1 * local2;
+
+  glUniformMatrix4fv(model_loc, 1, GL_FALSE, glm::value_ptr(global2));
+  house->Draw(shaderProgramID);
+
+  // terrain
+  glm::mat4 global3 = glm::mat4(1.0f);
+  global3 = glm::translate(
+      global3, glm::vec3(terrain->xyz[0], terrain->xyz[1], terrain->xyz[2]));
+  global3 = glm::scale(global3, glm::vec3(0.001f));
+  glUniformMatrix4fv(model_loc, 1, GL_FALSE, glm::value_ptr(global3));
+  terrain->Draw(shaderProgramID);
 }
 
 void init() {
   shaderProgramID = Engine::Renderer::Core::CompileShaders();
-  Engine::Renderer::Core::generateObjectBufferMesh();
+  object = new Model(MESH_NAME, 0.0f, 0.0f, 0.0f);
+  house = new Model(HOUSE_NAME, 2.0f, 0.0f, 0.0f);
+  terrain = new Model(TERRAIN_NAME, 1.0f, 0.0f, 0.0f);
+}
+
+void mouseView(int xrel, int yrel) {
+  horizontalAngle -= mouseSpeed * xrel;
+  verticalAngle -= mouseSpeed * yrel;
+
+  // stop the camera flipping over at the poles
+  const float limit = glm::radians(89.0f);
+  verticalAngle = glm::clamp(verticalAngle, -limit, limit);
+
+  cameraDirection =
+      glm::vec3(cos(verticalAngle) * sin(horizontalAngle), sin(verticalAngle),
+                cos(verticalAngle) * cos(horizontalAngle));
+
+  glm::vec3 right = glm::vec3(sin(horizontalAngle - 3.14f / 2.0f), 0,
+                              cos(horizontalAngle - 3.14f / 2.0f));
+
+  cameraUp = glm::cross(right, cameraDirection);
 }
 
 int main(int argc, char *argv[]) {
@@ -291,7 +575,7 @@ int main(int argc, char *argv[]) {
 
   // Create Window with OpenGL Support
   SDL_Window *window = SDL_CreateWindow(
-      "CG", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, width, height,
+      "CG", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, WIDTH, HEIGHT,
       SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI);
 
   if (!window) {
@@ -322,6 +606,7 @@ int main(int argc, char *argv[]) {
     SDL_Quit();
     return -1;
   }
+  SDL_SetRelativeMouseMode(SDL_TRUE);
 
   // Print Diagnostics
   std::cout << "OpenGL Vendor:   " << glGetString(GL_VENDOR) << std::endl;
@@ -334,8 +619,13 @@ int main(int argc, char *argv[]) {
   bool quit = false;
   SDL_Event e;
 
+  std::println("Built using: C++ 26");
   init();
-  glClearColor(0.1f, 0.1f, 0.15f, 1.0f);
+  scene.push_back(object);
+  scene.push_back(house);
+  scene.push_back(terrain);
+
+  glClearColor(0.0f, 0.0f, 0.5f, 1.0f);
 
   float lastTime = (float)SDL_GetTicks() / 1000.0f;
   while (!quit) {
@@ -368,19 +658,22 @@ int main(int argc, char *argv[]) {
         y = -100.0f;
       }
       if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_RIGHT)) {
-        y_rot = 10000.0f;
+        y_rot = 1000.0f;
       }
       if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_LEFT)) {
-        y_rot = -10000.0f;
+        y_rot = -1000.0f;
       }
       if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_EQUALS)) {
-        scale_fac = 0.1f;
+        scale_fac = 0.50f;
       }
       if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_MINUS)) {
-        scale_fac = -0.1f;
+        scale_fac = -0.50f;
       }
       if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_r)) {
         scale = 1.0f;
+      }
+      if (e.type == SDL_MOUSEMOTION) {
+        mouseView(e.motion.xrel, e.motion.yrel);
       }
     }
     float now = (float)SDL_GetTicks() / 1000.0f;
@@ -397,6 +690,8 @@ int main(int argc, char *argv[]) {
   SDL_GL_DeleteContext(glContext);
   SDL_DestroyWindow(window);
   SDL_Quit();
-
+  delete object;
+  delete house;
+  delete terrain;
   return 0;
 }
