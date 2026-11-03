@@ -24,11 +24,13 @@
 
 // MESH NAMES FOR RENDERING
 // #define MESH_NAME "../assets/monkeyhead_smooth.dae"
-#define MESH_NAME "../assets/main_model/model.dae"
+#define HAND_NAME "../assets/main_model/model.dae"
 // #define MESH_NAME "../assets/puppet_rigged_with_mixamo/scene.gltf"
 //  #define MESH_NAME "../assets/backpack/backpack.obj"
 #define HOUSE_NAME "../assets/a_house_3d_model_free/scene.gltf"
 #define TERRAIN_NAME "../assets/terrain/terrain.obj"
+#define ROPE_NAME "../assets/rope/rope2.obj"
+
 #define MAX_BONE_INFLUENCE 4
 
 struct Vertex {
@@ -322,13 +324,15 @@ GLuint shaderProgramID;
 Model *object = nullptr;
 Model *house = nullptr;
 Model *terrain = nullptr;
+Model *rope = nullptr;
 std::vector<Model *> scene = {};
 GLfloat rotate_y = 0.0f;
+GLfloat swing = 0.0f;
 GLfloat move_x = 0.0f;
 GLfloat move_y = 0.0f;
 GLfloat move_z = 0.0f;
 GLfloat scale = 1.0f;
-GLfloat child_spin = 0.0f;
+GLfloat spin = 0.0f;
 
 namespace Engine::Renderer::Core {
 char *readShaderSource(const char *shaderFile) {
@@ -469,14 +473,9 @@ float mouseSpeed = 0.002f;
 glm::vec3 cameraPos(0.0f, 0.0f, 10.0f);
 glm::vec3 cameraDirection(0.0f, 0.0f, -1.0f);
 glm::vec3 cameraUp(0.0f, 1.0f, 0.0f);
+float cameraSpeed = 5.0f;
 
-void display(float delta, float x, float y, float z, float y_rot,
-             float scale_fac) {
-  rotate_y += fmodf(y_rot * delta, 360.0f);
-  move_x += x * delta;
-  move_y += y * delta;
-  move_z += z * delta;
-  scale += scale_fac * delta;
+void display(float delta) {
   glEnable(GL_DEPTH_TEST);
   glClearColor(0.0f, 0.0f, 0.25f, 1.0f);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
@@ -490,7 +489,6 @@ void display(float delta, float x, float y, float z, float y_rot,
       glm::lookAt(cameraPos, cameraPos + cameraDirection, cameraUp);
   glm::mat4 proj = glm::perspective(glm::radians(45.0f), (float)WIDTH / HEIGHT,
                                     0.1f, 100.0f);
-  child_spin += 45.0f * delta;
 
   // root of the hierarchy
   glm::mat4 local1 = glm::mat4(1.0f);
@@ -508,31 +506,44 @@ void display(float delta, float x, float y, float z, float y_rot,
   glUniformMatrix4fv(model_loc, 1, GL_FALSE, glm::value_ptr(global1));
   object->Draw(shaderProgramID);
 
-  // child of the parent
-  glm::mat4 local2 = glm::mat4(1.0f);
-  local2 = glm::translate(
-      local2, glm::vec3(house->xyz[0], house->xyz[1], house->xyz[2]));
-  local2 = glm::rotate(local2, glm::radians(child_spin),
-                       glm::vec3(0.0f, 1.0f, 0.0f));
-
+  // child of the hand
+  glm::mat4 local2 = glm::translate(
+      glm::mat4(1.0f), glm::vec3(rope->xyz[0], rope->xyz[1], rope->xyz[2]));
+  swing += delta;
+  float angle = 15.0f * sinf(swing * 2.0f);
+  local2 =
+      glm::rotate(local2, glm::radians(angle), glm::vec3(0.0f, 0.0f, 1.0f));
   glm::mat4 global2 = global1 * local2;
+  glm::mat4 ropeDraw = glm::scale(global2, glm::vec3(0.15f));
+  ropeDraw = glm::translate(ropeDraw, glm::vec3(0.0f, -5.0f, 0.0f));
+  glUniformMatrix4fv(model_loc, 1, GL_FALSE, glm::value_ptr(ropeDraw));
+  rope->Draw(shaderProgramID);
 
-  glUniformMatrix4fv(model_loc, 1, GL_FALSE, glm::value_ptr(global2));
+  // child of the rope
+  glm::mat4 local3 = glm::mat4(1.0f);
+  local3 = glm::translate(
+      local3, glm::vec3(house->xyz[0], house->xyz[1], house->xyz[2]));
+  spin += 45.0f * delta;
+  local3 = glm::rotate(local3, glm::radians(spin), glm::vec3(0.0f, 1.0f, 0.0f));
+
+  glm::mat4 global3 = global2 * local3;
+  glUniformMatrix4fv(model_loc, 1, GL_FALSE, glm::value_ptr(global3));
   house->Draw(shaderProgramID);
 
   // terrain
-  glm::mat4 global3 = glm::mat4(1.0f);
-  global3 = glm::translate(
-      global3, glm::vec3(terrain->xyz[0], terrain->xyz[1], terrain->xyz[2]));
-  global3 = glm::scale(global3, glm::vec3(0.001f));
-  glUniformMatrix4fv(model_loc, 1, GL_FALSE, glm::value_ptr(global3));
+  glm::mat4 global4 = glm::mat4(1.0f);
+  global4 = glm::translate(
+      global4, glm::vec3(terrain->xyz[0], terrain->xyz[1], terrain->xyz[2]));
+  global4 = glm::scale(global4, glm::vec3(0.001f));
+  glUniformMatrix4fv(model_loc, 1, GL_FALSE, glm::value_ptr(global4));
   terrain->Draw(shaderProgramID);
 }
 
 void init() {
   shaderProgramID = Engine::Renderer::Core::CompileShaders();
-  object = new Model(MESH_NAME, 0.0f, 0.0f, 0.0f);
-  house = new Model(HOUSE_NAME, 2.0f, 0.0f, 0.0f);
+  object = new Model(HAND_NAME, 0.0f, 0.0f, 0.0f);
+  house = new Model(HOUSE_NAME, 0.0f, -0.8f, 0.0f);
+  rope = new Model(ROPE_NAME, 0.0f, -0.2f, 0.08f);
   terrain = new Model(TERRAIN_NAME, 1.0f, 0.0f, 0.0f);
 }
 
@@ -623,64 +634,65 @@ int main(int argc, char *argv[]) {
   init();
   scene.push_back(object);
   scene.push_back(house);
+  scene.push_back(rope);
   scene.push_back(terrain);
 
   glClearColor(0.0f, 0.0f, 0.5f, 1.0f);
 
   float lastTime = (float)SDL_GetTicks() / 1000.0f;
+
   while (!quit) {
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;
-    float y_rot = 0.0f;
-    float scale_fac = 0.0f;
+    float now = (float)SDL_GetTicks() / 1000.0f;
+    float delta = now - lastTime;
+    lastTime = now;
     while (SDL_PollEvent(&e) != 0) {
       if (e.type == SDL_QUIT ||
           (e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_ESCAPE)) {
         quit = true;
       }
-      if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_a)) {
-        x = -100.0f;
-      }
-      if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_d)) {
-        x = 100.0f;
-      }
-      if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_w)) {
-        z = -100.0f;
-      }
-      if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_s)) {
-        z = 100.0f;
-      }
-      if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_q)) {
-        y = 100.0f;
-      }
-      if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_e)) {
-        y = -100.0f;
-      }
-      if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_RIGHT)) {
-        y_rot = 1000.0f;
-      }
-      if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_LEFT)) {
-        y_rot = -1000.0f;
-      }
-      if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_EQUALS)) {
-        scale_fac = 0.50f;
-      }
-      if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_MINUS)) {
-        scale_fac = -0.50f;
-      }
-      if ((e.type == SDL_KEYDOWN && e.key.keysym.sym == SDLK_r)) {
-        scale = 1.0f;
-      }
       if (e.type == SDL_MOUSEMOTION) {
         mouseView(e.motion.xrel, e.motion.yrel);
       }
     }
-    float now = (float)SDL_GetTicks() / 1000.0f;
-    float delta = now - lastTime;
-    lastTime = now;
 
-    display(delta, x, y, z, y_rot, scale_fac);
+    const Uint8 *keys = SDL_GetKeyboardState(NULL);
+    glm::vec3 camRight = glm::normalize(glm::cross(cameraDirection, cameraUp));
+    if (keys[SDL_SCANCODE_W])
+      cameraPos += cameraDirection * cameraSpeed * delta;
+    if (keys[SDL_SCANCODE_S])
+      cameraPos -= cameraDirection * cameraSpeed * delta;
+    if (keys[SDL_SCANCODE_A])
+      cameraPos -= camRight * cameraSpeed * delta;
+    if (keys[SDL_SCANCODE_D])
+      cameraPos += camRight * cameraSpeed * delta;
+    if (keys[SDL_SCANCODE_Q])
+      cameraPos += cameraUp * cameraSpeed * delta;
+    if (keys[SDL_SCANCODE_E])
+      cameraPos -= cameraUp * cameraSpeed * delta;
+    if (keys[SDL_SCANCODE_H])
+      move_x -= cameraSpeed * delta;
+    if (keys[SDL_SCANCODE_K])
+      move_x += cameraSpeed * delta;
+    if (keys[SDL_SCANCODE_U])
+      move_y -= cameraSpeed * delta;
+    if (keys[SDL_SCANCODE_J])
+      move_y += cameraSpeed * delta;
+    if (keys[SDL_SCANCODE_Y])
+      move_z -= cameraSpeed * delta;
+    if (keys[SDL_SCANCODE_I])
+      move_z += cameraSpeed * delta;
+    if (keys[SDL_SCANCODE_RIGHT])
+      rotate_y += fmodf(50.0f * delta, 360.0f);
+    if (keys[SDL_SCANCODE_LEFT])
+      rotate_y -= fmodf(50.0f * delta, 360.0f);
+    if (keys[SDL_SCANCODE_MINUS])
+      scale -= 0.8f * delta;
+    if (keys[SDL_SCANCODE_EQUALS])
+      scale += 0.8f * delta;
+    if (keys[SDL_SCANCODE_R])
+      scale = 1.0f;
+
+    display(delta);
 
     // Swap Window buffers
     SDL_GL_SwapWindow(window);
@@ -693,5 +705,6 @@ int main(int argc, char *argv[]) {
   delete object;
   delete house;
   delete terrain;
+  delete rope;
   return 0;
 }

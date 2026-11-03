@@ -7,9 +7,11 @@ layout(location = 2) in vec2 vertex_texture;
 out vec3 LightIntensity;
 out vec2 Texture;
 
-vec4 LightPosition = vec4 (10.0, 10.0, 4.0, 1.0); // Light position in world coords.
+vec3 LightDirection = normalize(vec3(-1.0, -1.0, -0.5));
 vec3 Kd = vec3 (1.0, 1.0, 1.0); // white diffuse surface reflectance
 vec3 Ld = vec3 (1.0, 1.0, 1.0); // Light source intensity
+vec3 Ka = vec3(0.2, 0.2, 0.2); // Ambient reflectance
+vec3 La = vec3(1.0, 1.0, 1.0); // Intensity
 
 
 uniform mat4 view;
@@ -23,13 +25,16 @@ void main(){
   // Convert normal and position to eye coords
   // Normal in view space
   vec3 tnorm = normalize( NormalMatrix * vertex_normal);
-  // Position in view space
-  vec4 eyeCoords = ModelViewMatrix * vec4(vertex_position,1.0);
   //normalised vector towards the light source
- vec3 s = normalize(vec3(LightPosition - eyeCoords));
-  
+  vec3 s = normalize(mat3(view) * -LightDirection);
+
+  //calculate ambient light by using ambient reflectance and ambient intensity
+  vec3 ambient = La * Ka;
+  //calculate diffuse lighting based on the surface angle to the light.
+  vec3 diffuse = Ld * Kd * max(dot(s, tnorm), 0.0);
+
   // The diffuse shading equation, dot product gives us the cosine of angle between the vectors
-  LightIntensity = Ld * Kd * max( dot( s, tnorm ), 0.0 );
+  LightIntensity = ambient + diffuse;
   
   Texture = vertex_texture;
   // Convert position to clip coordinates and pass along
