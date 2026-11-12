@@ -6,13 +6,14 @@ layout(location = 2) in vec2 vertex_texture;
 
 out vec3 LightIntensity;
 out vec2 Texture;
+out vec3 vNormal;
+out vec3 vPosition;
 
 vec3 LightDirection = normalize(vec3(-1.0, -1.0, -0.5));
 vec3 Kd = vec3 (1.0, 1.0, 1.0); // white diffuse surface reflectance
 vec3 Ld = vec3 (1.0, 1.0, 1.0); // Light source intensity
 vec3 Ka = vec3(0.2, 0.2, 0.2); // Ambient reflectance
 vec3 La = vec3(1.0, 1.0, 1.0); // Intensity
-
 
 uniform mat4 view;
 uniform mat4 proj;
@@ -35,11 +36,11 @@ void main(){
 
   // The diffuse shading equation, dot product gives us the cosine of angle between the vectors
   LightIntensity = ambient + diffuse;
-  
+
   Texture = vertex_texture;
+  vNormal = vertex_normal;
+  vPosition = vertex_position;
+
   // Convert position to clip coordinates and pass along
   gl_Position = proj * view * model * vec4(vertex_position,1.0);
 }
-
-
-  

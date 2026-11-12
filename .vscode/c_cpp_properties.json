@@ -1,0 +1,13 @@
+{
+  "configurations": [
+    {
+      "name": "Mac",
+      "compilerPath": "/opt/homebrew/bin/g++-16",
+      "compileCommands": "${workspaceFolder}/compile_commands.json",
+      "cStandard": "c23",
+      "cppStandard": "c++26",
+      "intelliSenseMode": "macos-gcc-arm64"
+    }
+  ],
+  "version": 4
+}
