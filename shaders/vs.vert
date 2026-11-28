@@ -4,43 +4,55 @@ layout(location = 0) in vec3 vertex_position;
 layout(location = 1) in vec3 vertex_normal;
 layout(location = 2) in vec2 vertex_texture;
 
-out vec3 LightIntensity;
 out vec2 Texture;
 out vec3 vNormal;
 out vec3 vPosition;
-
-vec3 LightDirection = normalize(vec3(-1.0, -1.0, -0.5));
-vec3 Kd = vec3 (1.0, 1.0, 1.0); // white diffuse surface reflectance
-vec3 Ld = vec3 (1.0, 1.0, 1.0); // Light source intensity
-vec3 Ka = vec3(0.2, 0.2, 0.2); // Ambient reflectance
-vec3 La = vec3(1.0, 1.0, 1.0); // Intensity
+out vec3 vLocalPos;
+out float vShellLayer;
 
 uniform mat4 view;
 uniform mat4 proj;
 uniform mat4 model;
+uniform int shellCount;
+uniform float shellHeight;
+uniform vec2 terrainPullXZ;
+uniform float terrainPullHeight;
 
-void main(){
+void main() {
+    // Calculate the shell layer
+    if (shellCount > 1) {
+        vShellLayer = float(gl_InstanceID) / float(shellCount - 1);
+    } else {
+        vShellLayer = 0.0;
+    }
 
-  mat4 ModelViewMatrix = view * model;
-  mat3 NormalMatrix =  mat3(ModelViewMatrix);
-  // Convert normal and position to eye coords
-  // Normal in view space
-  vec3 tnorm = normalize( NormalMatrix * vertex_normal);
-  //normalised vector towards the light source
-  vec3 s = normalize(mat3(view) * -LightDirection);
+    // Base position and normal
+    vec3 basePos = vertex_position;
+    vec3 n = length(vertex_normal) > 0.0 ? normalize(vertex_normal) : vec3(0.0, 1.0, 0.0);
 
-  //calculate ambient light by using ambient reflectance and ambient intensity
-  vec3 ambient = La * Ka;
-  //calculate diffuse lighting based on the surface angle to the light.
-  vec3 diffuse = Ld * Kd * max(dot(s, tnorm), 0.0);
+    // Terrain pull effect
+    if (terrainPullHeight > 0.001) {
+        vec2 offset = basePos.xz - terrainPullXZ;
+        float dist = length(offset);
+        float dome = smoothstep(4.5, 0.0, dist);
+        basePos.y += dome * terrainPullHeight;
 
-  // The diffuse shading equation, dot product gives us the cosine of angle between the vectors
-  LightIntensity = ambient + diffuse;
+        // Adjust the normal based on the terrain pull
+        if (dist > 0.001 && dist < 4.5) {
+            float t = clamp((4.5 - dist) / 4.5, 0.0, 1.0);
+            float dHeight_dDist = terrainPullHeight * (-6.0 * t * (1.0 - t) / 4.5);
+            vec2 grad = dHeight_dDist * (offset / dist);
+            n = normalize(n + vec3(-grad.x, 0.0, -grad.y));
+        }
+    }
 
-  Texture = vertex_texture;
-  vNormal = vertex_normal;
-  vPosition = vertex_position;
+    // Extrude the vertex position based on the shell layer
+    vec3 extrudedPos = basePos + n * (vShellLayer * shellHeight);
+    vec4 worldPos = model * vec4(extrudedPos, 1.0);
+    vPosition = vec3(worldPos);
+    vLocalPos = basePos;
+    vNormal = mat3(transpose(inverse(model))) * n;
+    Texture = vertex_texture;
 
-  // Convert position to clip coordinates and pass along
-  gl_Position = proj * view * model * vec4(vertex_position,1.0);
+    gl_Position = proj * view * worldPos;
 }

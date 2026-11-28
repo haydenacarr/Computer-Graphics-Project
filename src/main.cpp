@@ -7,12 +7,13 @@
 #include <assimp/Importer.hpp>
 #include <assimp/postprocess.h>
 #include <assimp/scene.h>
-#include <glm/glm.hpp>
-#include <glm/gtc/matrix_transform.hpp>
-#include <glm/gtc/type_ptr.hpp>
 #include <cmath>
 #include <cstddef>
 #include <cstdio>
+#include <glm/glm.hpp>
+#include <glm/gtc/matrix_transform.hpp>
+#include <glm/gtc/noise.hpp>
+#include <glm/gtc/type_ptr.hpp>
 #include <iostream>
 #include <print>
 #include <string>
@@ -20,6 +21,7 @@
 
 #include "data_structures.h"
 #include "model.h"
+#include "terrain.h"
 
 #define BUFFER_OFFSET(i) ((void *)(i))
 
@@ -27,18 +29,21 @@
 // #define MESH_NAME "../assets/monkeyhead_smooth.dae"
 #define HAND_NAME "../assets/main_model/model.dae"
 // #define MESH_NAME "../assets/puppet_rigged_with_mixamo/scene.gltf"
-//  #define MESH_NAME "../assets/backpack/backpack.obj"
+// #define MESH_NAME "../assets/backpack/backpack.obj"
 #define HOUSE_NAME "../assets/a_house_3d_model_free/scene.gltf"
-#define TERRAIN_NAME "../assets/terrain/terrain.obj"
+// #define TERRAIN_NAME "../assets/terrain/terrain.obj"
 #define ROPE_NAME "../assets/rope/rope2.obj"
+#define DOLL_NAME "../assets/wooden_doll_low_poly/scene.gltf"
 
 #define MAX_BONE_INFLUENCE 4
 
+// GLobal vars
 GLuint shaderProgramID;
 Model *object = nullptr;
 Model *house = nullptr;
-Model *terrain = nullptr;
 Model *rope = nullptr;
+Mesh *terrain = nullptr;
+Model *doll = nullptr;
 std::vector<Model *> scene = {};
 GLfloat rotate_y = 0.0f;
 GLfloat swing = 0.0f;
@@ -47,8 +52,23 @@ GLfloat move_y = 0.0f;
 GLfloat move_z = 0.0f;
 GLfloat scale = 1.0f;
 GLfloat spin = 0.0f;
+float ropeHeight = 1.0f;
+float ropeMidY = 0.0f;
+glm::vec3 dollHead(0.0f, 1.0f, 0.0f);
 
-namespace Engine::Renderer::Core {
+
+float horizontalAngle = 3.14f;
+float verticalAngle = 0.0f;
+float mouseSpeed = 0.002f;
+
+glm::vec3 cameraPos(0.0f, 0.0f, 20.0f);
+glm::vec3 cameraDirection(0.0f, 0.0f, -1.0f);
+glm::vec3 cameraUp(0.0f, 5.0f, 0.0f);
+float cameraSpeed = 5.0f;
+
+namespace Engine::Core {
+
+// Read the shader source code from a file
 char *readShaderSource(const char *shaderFile) {
   FILE *fp = fopen(shaderFile, "rb");
   if (!fp)
@@ -63,6 +83,7 @@ char *readShaderSource(const char *shaderFile) {
   return buf;
 }
 
+// Add a shader to the program
 static void AddShader(GLuint program, const char *file, GLenum type) {
   char *src = readShaderSource(file);
   if (!src) {
@@ -84,6 +105,7 @@ static void AddShader(GLuint program, const char *file, GLenum type) {
   delete[] src;
 }
 
+// Compile and link the shaders into a program
 GLuint CompileShaders() {
   GLuint program = glCreateProgram();
   AddShader(program, "../shaders/vs.vert", GL_VERTEX_SHADER);
@@ -102,96 +124,71 @@ GLuint CompileShaders() {
   glUseProgram(program);
   return program;
 }
-}; // namespace Engine::Renderer::Core
+}; // namespace Engine::Core
 
 namespace Engine::Renderer {
-GLuint generateObjectBuffer(GLfloat vertices[], GLfloat colors[]) {
-  GLuint numVertices = 3;
-  // Genderate 1 generic buffer object, called VBO
-  GLuint VBO;
-  glGenBuffers(1, &VBO);
-  // In OpenGL, we bind (make active) the handle to a target name and then
-  // execute commands on that target Buffer will contain an array of vertices
-  glBindBuffer(GL_ARRAY_BUFFER, VBO);
-  // After binding, we now fill our object with data, everything in "Vertices"
-  // goes to the GPU
-  glBufferData(GL_ARRAY_BUFFER, numVertices * 7 * sizeof(GLfloat), NULL,
-               GL_STATIC_DRAW);
-  // if you have more data besides vertices (e.g., vertex colours or normals),
-  // use glBufferSubData to tell the buffer when the vertices array ends and
-  // when the colors start
-  glBufferSubData(GL_ARRAY_BUFFER, 0, numVertices * 3 * sizeof(GLfloat),
-                  vertices);
-  glBufferSubData(GL_ARRAY_BUFFER, numVertices * 3 * sizeof(GLfloat),
-                  numVertices * 4 * sizeof(GLfloat), colors);
+// Initialise the renderer
+void init() {
+  shaderProgramID = Engine::Core::CompileShaders();
+  object = new Model(HAND_NAME, 0.0f, 1.3f, 0.0f);
+  house = new Model(HOUSE_NAME, -3.2f, 0.0f, 0.0f);
+  rope = new Model(ROPE_NAME, 0.0f, 0.0f, 0.0f);
+  doll = new Model(DOLL_NAME, 0.0f, 0.0f, 0.0f);
+  dollHead = doll->meshes[0].vertices[0].Position;
+  for (const auto &m : doll->meshes)
+    for (const auto &v : m.vertices)
+      if (v.Position.y > dollHead.y) dollHead = v.Position;
 
-  return VBO;
+  // Place the doll so its head sits directly under fingerMid (x = 0, z = 0.28)
+  doll->xyz[0] = -dollHead.x * 0.32f;
+  doll->xyz[1] = -dollHead.y * 0.32f - 0.5f;
+  doll->xyz[2] = -dollHead.z * 0.32f + 0.28f;
+
+  float minY = 1e9f, maxY = -1e9f;
+  for (const auto &m : rope->meshes) {
+    for (const auto &v : m.vertices) {
+      minY = std::min(minY, v.Position.y);
+      maxY = std::max(maxY, v.Position.y);
+    }
+  }
+  if (maxY > minY) {
+    ropeHeight = maxY - minY;
+    ropeMidY = 0.5f * (minY + maxY);
+  }
+  
+  terrain = Engine::Renderer::Terrain::createProceduralTerrain();
+  terrain->shellCount = 24;
+  terrain->shellHeight = 0.25f;
 }
 
-// Generates a VAO and returns it -- made for lab 1
-GLuint generateObjectArray(GLuint VBO, GLfloat vertices[]) {
-  GLuint numVertices = 3;
-  GLuint VAO;
-  glGenVertexArrays(1, &VAO);
-  glBindVertexArray(VAO);
-  glBindBuffer(GL_ARRAY_BUFFER, VBO);
-  glBufferData(GL_ARRAY_BUFFER, numVertices * 3 * sizeof(GLfloat), vertices,
-               GL_STATIC_DRAW);
-  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 3 * sizeof(float), (void *)0);
-  glEnableVertexAttribArray(0);
+//Draw the rope between two points
+void drawRope(int model_loc, const glm::vec3 &top, const glm::vec3 &bottom) {
+  glm::vec3 diff = bottom - top;
+  float len = glm::length(diff);
 
-  return VAO;
+  glm::vec3 dir = diff / len;
+  glm::vec3 axis = glm::cross(glm::vec3(0.0f, 1.0f, 0.0f), dir);
+  float cosT = glm::clamp(dir.y, -1.0f, 1.0f);
+
+  glm::mat4 rot =
+      (glm::length(axis) > 1e-4f)
+          ? glm::rotate(glm::mat4(1.0f), acosf(cosT), glm::normalize(axis))
+          : (cosT < 0.0f ? glm::rotate(glm::mat4(1.0f), glm::radians(180.0f),
+                                       glm::vec3(1.0f, 0.0f, 0.0f))
+                         : glm::mat4(1.0f));
+
+  glm::mat4 m =
+      glm::translate(glm::mat4(1.0f), (top + bottom) * 0.5f) * rot *
+      glm::scale(glm::mat4(1.0f), glm::vec3(0.05f, len / ropeHeight, 0.05f)) *
+      glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -ropeMidY, 0.0f));
+  glUniformMatrix4fv(model_loc, 1, GL_FALSE, glm::value_ptr(m));
+  rope->Draw(shaderProgramID);
 }
 
-// Generates a VAO and returns it -- made for lab 2
-GLuint generateObjectArrayColour(GLuint VBO, GLfloat vertices[]) {
-  GLuint numVertices = 3;
-  GLuint VAO;
-  glGenVertexArrays(1, &VAO);
-  glBindVertexArray(VAO);
-  glBindBuffer(GL_ARRAY_BUFFER, VBO);
-  glBufferData(GL_ARRAY_BUFFER, numVertices * 6 * sizeof(GLfloat), vertices,
-               GL_STATIC_DRAW);
-  glVertexAttribPointer(0, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float), (void *)0);
-  glEnableVertexAttribArray(0);
-
-  glVertexAttribPointer(1, 3, GL_FLOAT, GL_FALSE, 6 * sizeof(float),
-                        (void *)(3 * sizeof(float)));
-  glEnableVertexAttribArray(1);
-
-  return VAO;
-}
-
-void linkCurrentBuffertoShader(GLuint shaderProgramID) {
-  GLuint numVertices = 3;
-  // find the location of the variables that we will be using in the shader
-  // program
-  GLuint positionID = glGetAttribLocation(shaderProgramID, "vPosition");
-  GLuint colorID = glGetAttribLocation(shaderProgramID, "vColor");
-  // Have to enable this
-  glEnableVertexAttribArray(positionID);
-  // Tell it where to find the position data in the currently active buffer (at
-  // index positionID)
-  glVertexAttribPointer(positionID, 3, GL_FLOAT, GL_FALSE, 0, 0);
-  // Similarly, for the color data.
-  glEnableVertexAttribArray(colorID);
-  glVertexAttribPointer(colorID, 4, GL_FLOAT, GL_FALSE, 0,
-                        BUFFER_OFFSET(numVertices * 3 * sizeof(GLfloat)));
-}
-}; // namespace Engine::Renderer
-
-float horizontalAngle = 3.14f;
-float verticalAngle = 0.0f;
-float mouseSpeed = 0.002f;
-
-glm::vec3 cameraPos(0.0f, 0.0f, 10.0f);
-glm::vec3 cameraDirection(0.0f, 0.0f, -1.0f);
-glm::vec3 cameraUp(0.0f, 1.0f, 0.0f);
-float cameraSpeed = 5.0f;
-
+// Render the scene
 void display(float delta) {
   glEnable(GL_DEPTH_TEST);
-  glClearColor(0.0f, 0.0f, 0.25f, 1.0f);
+  glClearColor(0.0f, 0.1f, 0.25f, 1.0f);
   glClear(GL_COLOR_BUFFER_BIT | GL_DEPTH_BUFFER_BIT);
 
   glUseProgram(shaderProgramID);
@@ -199,68 +196,119 @@ void display(float delta) {
   int model_loc = glGetUniformLocation(shaderProgramID, "model");
   int view_loc = glGetUniformLocation(shaderProgramID, "view");
   int proj_loc = glGetUniformLocation(shaderProgramID, "proj");
+  int viewPos_loc = glGetUniformLocation(shaderProgramID, "viewPos");
+
   glm::mat4 view =
       glm::lookAt(cameraPos, cameraPos + cameraDirection, cameraUp);
   glm::mat4 proj = glm::perspective(glm::radians(45.0f), (float)WIDTH / HEIGHT,
                                     0.1f, 100.0f);
 
-  // root of the hierarchy
+  glUniformMatrix4fv(proj_loc, 1, GL_FALSE, glm::value_ptr(proj));
+  glUniformMatrix4fv(view_loc, 1, GL_FALSE, glm::value_ptr(view));
+  glUniform3fv(viewPos_loc, 1, glm::value_ptr(cameraPos));
+
+  // Root of the hierarchy
   glm::mat4 local1 = glm::mat4(1.0f);
-  local1 = glm::scale(local1, glm::vec3(scale, scale, scale));
+  local1 = glm::scale(local1, glm::vec3(scale * 3.5f));
   local1 = glm::translate(local1, glm::vec3(object->xyz[0] + move_x,
                                             object->xyz[1] + move_y,
                                             object->xyz[2] + move_z));
   local1 =
       glm::rotate(local1, glm::radians(rotate_y), glm::vec3(0.0f, 1.0f, 0.0f));
-
   glm::mat4 global1 = local1;
 
-  glUniformMatrix4fv(proj_loc, 1, GL_FALSE, glm::value_ptr(proj));
-  glUniformMatrix4fv(view_loc, 1, GL_FALSE, glm::value_ptr(view));
+  // Handle the animation of the objects
+  swing += delta;
+  float pullHouse = 0.5f + 0.5f * sinf(swing * 1.4f);
+  float pullDoll = 0.5f + 0.5f * sinf(swing * 2.1f + 1.5f);
+  float pullTerrain = 0.5f + 0.5f * sinf(swing * 1.1f + 3.0f);
+
+  // Attatch each of the ropes to the hand
+  glm::vec3 fingerLeft = glm::vec3(
+      global1 * glm::vec4(-0.11f, -0.03f + pullHouse * 0.05f, 0.05f, 1.0f));
+  glm::vec3 fingerMid = glm::vec3(
+      global1 * glm::vec4(0.00f, -0.05f + pullDoll * 0.06f, 0.08f, 1.0f));
+  glm::vec3 fingerRight = glm::vec3(
+      global1 * glm::vec4(0.11f, -0.03f + pullTerrain * 0.05f, 0.05f, 1.0f));
+
+
+  // Tilting house
+  float houseGroundY =
+      Engine::Renderer::Terrain::terrainHeight(house->xyz[0], house->xyz[2]) -
+      3.5f;
+  glm::mat4 global3 = glm::translate(
+      glm::mat4(1.0f), glm::vec3(house->xyz[0], houseGroundY + pullHouse * 0.45f,
+                                 house->xyz[2]));
+  global3 = glm::rotate(global3, glm::radians(pullHouse * 22.0f),
+                        glm::vec3(0.0f, 0.0f, 1.0f));
+  global3 = glm::rotate(global3, glm::radians(pullHouse * 8.0f),
+                        glm::vec3(1.0f, 0.0f, 0.0f));
+  global3 = glm::scale(global3, glm::vec3(1.6f));
+  glm::vec3 houseTarget =
+      glm::vec3(global3 * glm::vec4(0.25f, 0.85f, 0.0f, 1.0f));
+
+  // Marionette
+  glm::mat4 global4 = glm::translate(
+      glm::mat4(1.0f),
+      glm::vec3(doll->xyz[0] + 0.35f * sinf(swing * 2.0f),
+                doll->xyz[1] + pullDoll * 1.4f, doll->xyz[2]));
+  global4 = glm::rotate(global4, glm::radians(14.0f * sinf(swing * 2.0f)),
+                        glm::vec3(0.0f, 0.0f, 1.0f));
+  global4 = glm::rotate(global4, glm::radians(sinf(swing * 1.5f) * 35.0f),
+                        glm::vec3(0.0f, 1.0f, 0.0f));
+  global4 = glm::scale(global4, glm::vec3(0.32f));
+    glm::vec3 dollTarget =
+      glm::vec3(global4 * glm::vec4(dollHead, 1.0f));
+
+  // Terrain
+  glm::mat4 global5 =
+      glm::translate(glm::mat4(1.0f), glm::vec3(0.0f, -3.5f, 0.0f));
+  float pullX = 3.5f;
+  float pullZ = 0.5f;
+  float groundY = Engine::Renderer::Terrain::terrainHeight(pullX, pullZ) - 3.5f;
+  glm::vec3 terrainTarget(pullX, groundY + pullTerrain * 1.8f, pullZ);
+
+  // Setup lights: directional moonlight + warm point light attached to tilting house
+  glm::vec4 lightPos[2] = {
+      glm::vec4(-0.4f, 1.0f, 0.3f, 0.0f),
+      glm::vec4(glm::vec3(global3[3]) + glm::vec3(0.0f, 1.2f, 0.4f), 1.0f)};
+  glm::vec3 lightColor[2] = {
+      glm::vec3(0.6f, 0.65f, 0.8f),
+      glm::vec3(1.0f, 0.65f, 0.25f)};
+
+  glUniform4fv(glGetUniformLocation(shaderProgramID, "lightPos"), 2,
+               glm::value_ptr(lightPos[0]));
+  glUniform3fv(glGetUniformLocation(shaderProgramID, "lightColor"), 2,
+               glm::value_ptr(lightColor[0]));
+
+  // Draw objects in the scene
   glUniformMatrix4fv(model_loc, 1, GL_FALSE, glm::value_ptr(global1));
   object->Draw(shaderProgramID);
 
-  // child of the hand
-  glm::mat4 local2 = glm::translate(
-      glm::mat4(1.0f), glm::vec3(rope->xyz[0], rope->xyz[1], rope->xyz[2]));
-  swing += delta;
-  float angle = 15.0f * sinf(swing * 2.0f);
-  local2 =
-      glm::rotate(local2, glm::radians(angle), glm::vec3(0.0f, 0.0f, 1.0f));
-  glm::mat4 global2 = global1 * local2;
-  glm::mat4 ropeDraw = glm::scale(global2, glm::vec3(0.15f));
-  ropeDraw = glm::translate(ropeDraw, glm::vec3(0.0f, -5.0f, 0.0f));
-  glUniformMatrix4fv(model_loc, 1, GL_FALSE, glm::value_ptr(ropeDraw));
-  rope->Draw(shaderProgramID);
-
-  // child of the rope
-  glm::mat4 local3 = glm::mat4(1.0f);
-  local3 = glm::translate(
-      local3, glm::vec3(house->xyz[0], house->xyz[1], house->xyz[2]));
-  spin += 45.0f * delta;
-  local3 = glm::rotate(local3, glm::radians(spin), glm::vec3(0.0f, 1.0f, 0.0f));
-
-  glm::mat4 global3 = global2 * local3;
   glUniformMatrix4fv(model_loc, 1, GL_FALSE, glm::value_ptr(global3));
   house->Draw(shaderProgramID);
 
-  // terrain
-  glm::mat4 global4 = glm::mat4(1.0f);
-  global4 = glm::translate(
-      global4, glm::vec3(terrain->xyz[0], terrain->xyz[1], terrain->xyz[2]));
-  global4 = glm::scale(global4, glm::vec3(0.001f));
   glUniformMatrix4fv(model_loc, 1, GL_FALSE, glm::value_ptr(global4));
+  doll->Draw(shaderProgramID);
+
+  // Deform and draw terrain
+  glUniform2f(glGetUniformLocation(shaderProgramID, "terrainPullXZ"), pullX,
+              pullZ);
+  glUniform1f(glGetUniformLocation(shaderProgramID, "terrainPullHeight"),
+              pullTerrain * 1.8f);
+  glUniformMatrix4fv(model_loc, 1, GL_FALSE, glm::value_ptr(global5));
   terrain->Draw(shaderProgramID);
-}
+  glUniform1f(glGetUniformLocation(shaderProgramID, "terrainPullHeight"), 0.0f);
 
-void init() {
-  shaderProgramID = Engine::Renderer::Core::CompileShaders();
-  object = new Model(HAND_NAME, 0.0f, 0.0f, 0.0f);
-  house = new Model(HOUSE_NAME, 0.0f, -0.8f, 0.0f);
-  rope = new Model(ROPE_NAME, 0.0f, -0.2f, 0.08f);
-  terrain = new Model(TERRAIN_NAME, 1.0f, 0.0f, 0.0f);
+  // Draw the ropes connecting to each object
+  drawRope(model_loc, fingerLeft, houseTarget);
+  drawRope(model_loc, fingerMid, dollTarget);
+  drawRope(model_loc, fingerRight, terrainTarget);
 }
+}; // namespace Engine::Renderer
 
+namespace Engine::Controls {
+// Handle mouse movement for camera view
 void mouseView(int xrel, int yrel) {
   horizontalAngle -= mouseSpeed * xrel;
   verticalAngle -= mouseSpeed * yrel;
@@ -279,26 +327,66 @@ void mouseView(int xrel, int yrel) {
   cameraUp = glm::cross(right, cameraDirection);
 }
 
+// Handle input for movement
+void keyboardInput(float delta) {
+  const Uint8 *keys = SDL_GetKeyboardState(NULL);
+  glm::vec3 camRight = glm::normalize(glm::cross(cameraDirection, cameraUp));
+  if (keys[SDL_SCANCODE_W])
+    cameraPos += cameraDirection * cameraSpeed * delta;
+  if (keys[SDL_SCANCODE_S])
+    cameraPos -= cameraDirection * cameraSpeed * delta;
+  if (keys[SDL_SCANCODE_A])
+    cameraPos -= camRight * cameraSpeed * delta;
+  if (keys[SDL_SCANCODE_D])
+    cameraPos += camRight * cameraSpeed * delta;
+  if (keys[SDL_SCANCODE_Q])
+    cameraPos += cameraUp * cameraSpeed * delta;
+  if (keys[SDL_SCANCODE_E])
+    cameraPos -= cameraUp * cameraSpeed * delta;
+  if (keys[SDL_SCANCODE_H])
+    move_x -= cameraSpeed * delta;
+  if (keys[SDL_SCANCODE_K])
+    move_x += cameraSpeed * delta;
+  if (keys[SDL_SCANCODE_U])
+    move_y -= cameraSpeed * delta;
+  if (keys[SDL_SCANCODE_J])
+    move_y += cameraSpeed * delta;
+  if (keys[SDL_SCANCODE_Y])
+    move_z -= cameraSpeed * delta;
+  if (keys[SDL_SCANCODE_I])
+    move_z += cameraSpeed * delta;
+  if (keys[SDL_SCANCODE_RIGHT])
+    rotate_y += fmodf(50.0f * delta, 360.0f);
+  if (keys[SDL_SCANCODE_LEFT])
+    rotate_y -= fmodf(50.0f * delta, 360.0f);
+  if (keys[SDL_SCANCODE_MINUS])
+    scale -= 0.8f * delta;
+  if (keys[SDL_SCANCODE_EQUALS])
+    scale += 0.8f * delta;
+  if (keys[SDL_SCANCODE_R])
+    scale = 1.0f;
+}
+}; // namespace Engine::Controls
+
 int main(int argc, char *argv[]) {
   // Unused parameter suppression for SDL main compatibility
   (void)argc;
   (void)argv;
 
-  // Initialize SDL Video subsystem
+  // Initialise SDL Video subsystem
   if (SDL_Init(SDL_INIT_VIDEO) < 0) {
     std::cerr << "SDL could not initialize! SDL_Error: " << SDL_GetError()
               << std::endl;
     return -1;
   }
 
-  // Request OpenGL 4.1 Core Profile (Highest supported native macOS profile)
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 4);
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 1);
   SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
   SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
   SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 24);
 
-  // Create Window with OpenGL Support
+  // Create Window
   SDL_Window *window = SDL_CreateWindow(
       "CG", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED, WIDTH, HEIGHT,
       SDL_WINDOW_OPENGL | SDL_WINDOW_SHOWN | SDL_WINDOW_ALLOW_HIGHDPI);
@@ -310,7 +398,7 @@ int main(int argc, char *argv[]) {
     return -1;
   }
 
-  // Create OpenGL Context bound to the window
+  // Bind OpenGL context to the window 
   SDL_GLContext glContext = SDL_GL_CreateContext(window);
   if (!glContext) {
     std::cerr << "OpenGL context could not be created! SDL_Error: "
@@ -320,7 +408,6 @@ int main(int argc, char *argv[]) {
     return -1;
   }
 
-  // Initialize GLEW (Must happen AFTER context creation)
   glewExperimental = GL_TRUE;
   GLenum err = glewInit();
   if (err != GLEW_OK) {
@@ -333,7 +420,6 @@ int main(int argc, char *argv[]) {
   }
   SDL_SetRelativeMouseMode(SDL_TRUE);
 
-  // Print Diagnostics
   std::cout << "OpenGL Vendor:   " << glGetString(GL_VENDOR) << std::endl;
   std::cout << "OpenGL Renderer: " << glGetString(GL_RENDERER) << std::endl;
   std::cout << "OpenGL Version:  " << glGetString(GL_VERSION) << std::endl;
@@ -345,16 +431,17 @@ int main(int argc, char *argv[]) {
   SDL_Event e;
 
   std::println("C++ Version: 26");
-  init();
+  Engine::Renderer::init();
   scene.push_back(object);
   scene.push_back(house);
   scene.push_back(rope);
-  scene.push_back(terrain);
+  scene.push_back(doll);
 
-  glClearColor(0.0f, 0.0f, 0.5f, 1.0f);
+  glClearColor(0.0f, 0.0f, 1.0f, 1.0f);
 
   float lastTime = (float)SDL_GetTicks() / 1000.0f;
 
+  // main loop
   while (!quit) {
     float now = (float)SDL_GetTicks() / 1000.0f;
     float delta = now - lastTime;
@@ -365,58 +452,23 @@ int main(int argc, char *argv[]) {
         quit = true;
       }
       if (e.type == SDL_MOUSEMOTION) {
-        mouseView(e.motion.xrel, e.motion.yrel);
+        Engine::Controls::mouseView(e.motion.xrel, e.motion.yrel);
       }
     }
 
-    const Uint8 *keys = SDL_GetKeyboardState(NULL);
-    glm::vec3 camRight = glm::normalize(glm::cross(cameraDirection, cameraUp));
-    if (keys[SDL_SCANCODE_W])
-      cameraPos += cameraDirection * cameraSpeed * delta;
-    if (keys[SDL_SCANCODE_S])
-      cameraPos -= cameraDirection * cameraSpeed * delta;
-    if (keys[SDL_SCANCODE_A])
-      cameraPos -= camRight * cameraSpeed * delta;
-    if (keys[SDL_SCANCODE_D])
-      cameraPos += camRight * cameraSpeed * delta;
-    if (keys[SDL_SCANCODE_Q])
-      cameraPos += cameraUp * cameraSpeed * delta;
-    if (keys[SDL_SCANCODE_E])
-      cameraPos -= cameraUp * cameraSpeed * delta;
-    if (keys[SDL_SCANCODE_H])
-      move_x -= cameraSpeed * delta;
-    if (keys[SDL_SCANCODE_K])
-      move_x += cameraSpeed * delta;
-    if (keys[SDL_SCANCODE_U])
-      move_y -= cameraSpeed * delta;
-    if (keys[SDL_SCANCODE_J])
-      move_y += cameraSpeed * delta;
-    if (keys[SDL_SCANCODE_Y])
-      move_z -= cameraSpeed * delta;
-    if (keys[SDL_SCANCODE_I])
-      move_z += cameraSpeed * delta;
-    if (keys[SDL_SCANCODE_RIGHT])
-      rotate_y += fmodf(50.0f * delta, 360.0f);
-    if (keys[SDL_SCANCODE_LEFT])
-      rotate_y -= fmodf(50.0f * delta, 360.0f);
-    if (keys[SDL_SCANCODE_MINUS])
-      scale -= 0.8f * delta;
-    if (keys[SDL_SCANCODE_EQUALS])
-      scale += 0.8f * delta;
-    if (keys[SDL_SCANCODE_R])
-      scale = 1.0f;
+    Engine::Controls::keyboardInput(delta);
 
-    display(delta);
+    Engine::Renderer::display(delta);
 
     // Swap Window buffers
     SDL_GL_SwapWindow(window);
   }
 
-  // Cleanup resources cleanly
   delete object;
   delete house;
   delete terrain;
   delete rope;
+  delete doll;
   SDL_GL_DeleteContext(glContext);
   SDL_DestroyWindow(window);
   SDL_Quit();
